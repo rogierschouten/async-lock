@@ -14,6 +14,7 @@ coverage.html
 .jshintrc
 .nodemonignore
 .travis.yml
+.github/
 gruntfile.js
 .settings/
 .sass-cache/
