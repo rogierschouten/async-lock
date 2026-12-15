@@ -1,5 +1,7 @@
 'use strict';
 
+var childProcess = require('child_process');
+
 module.exports = function(grunt) {
 	// Unified Watch Object
 	var watchFiles = {
@@ -50,8 +52,33 @@ module.exports = function(grunt) {
 	// Lint task(s).
 	grunt.registerTask('lint', ['jshint']);
 
+	// Mocha CLI task (Mocha 12 is ESM; grunt-mocha-test fails under require() on Node 20/22).
+	grunt.registerTask('mocha', 'Run Mocha tests', function () {
+		var done = this.async();
+		var finished = false;
+		var finish = function (ok) {
+			if (!finished) {
+				finished = true;
+				done(ok);
+			}
+		};
+		var args = [
+			require.resolve('mocha/bin/mocha.js'),
+			'--reporter', 'spec',
+			'--timeout', '5000'
+		].concat(grunt.file.expand(watchFiles.testJS));
+		var child = childProcess.spawn(process.execPath, args, { stdio: 'inherit' });
+		child.on('error', function (err) {
+			grunt.log.error(err);
+			finish(false);
+		});
+		child.on('exit', function (code) {
+			finish(code === 0);
+		});
+	});
+
 	// Test task.
-	grunt.registerTask('test', ['lint', 'env:test', 'mochaTest']);
+	grunt.registerTask('test', ['lint', 'env:test', 'mocha']);
 
 	// Default task(s).
 	grunt.registerTask('default', ['test']);
