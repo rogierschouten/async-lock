@@ -3,10 +3,77 @@
 var assert = require('assert');
 var fs = require('fs');
 var path = require('path');
+var types = require('util').types;
 var vm = require('vm');
 var source = fs.readFileSync(path.join(__dirname, '../lib/index.js'), 'utf8');
 
 describe('Browser script', function () {
+	[
+		{ description: 'native errors' },
+		{ description: 'native errors without captureStackTrace', noCapture: true },
+		{ description: 'ES5 errors without setPrototypeOf', noSetPrototype: true },
+		{ description: 'ES5 errors without setPrototypeOf or captureStackTrace', noSetPrototype: true, noCapture: true }
+	].forEach(function (environment) {
+		it('constructs ' + environment.description + ' with non-enumerable error properties', function () {
+			var context = vm.createContext({});
+			if (environment.noCapture) {
+				vm.runInContext('Error.captureStackTrace = undefined;', context);
+			}
+			if (environment.noSetPrototype) {
+				vm.runInContext('Object.setPrototypeOf = undefined;', context);
+			}
+			vm.runInContext(source, context);
+			var ContextError = vm.runInContext('Error', context);
+			[
+				['AsyncLockError', 'key'],
+				['AsyncLockTimeoutError', 'async-lock timed out in queue key'],
+				['AsyncLockMaxOccupationTimeError', 'Maximum occupation time is exceeded in queue key'],
+				['AsyncLockMaxExecutionTimeError', 'Maximum execution time is exceeded key'],
+				['AsyncLockMaxPendingError', 'Too many pending tasks in queue key']
+			].forEach(function (entry) {
+				var name = entry[0];
+				var ErrorType = context.AsyncLock[name];
+				var error = new ErrorType('key');
+				assert(error instanceof ContextError);
+				assert(error instanceof context.AsyncLock.AsyncLockError);
+				assert(error instanceof ErrorType);
+				assert.strictEqual(Object.getPrototypeOf(error), ErrorType.prototype);
+				assert.strictEqual(error.name, name);
+				assert.strictEqual(error.message, entry[1]);
+				assert.strictEqual(typeof error.stack, 'string');
+				if (!environment.noSetPrototype) {
+					assert.strictEqual(types.isNativeError(error), true);
+					if (typeof Error.isError === 'function') {
+						assert.strictEqual(Error.isError(error), true);
+					}
+					if (typeof global.structuredClone === 'function') {
+						assert.strictEqual(global.structuredClone(error).message, error.message);
+					}
+				}
+				['name', 'message', 'stack'].forEach(function (property) {
+					var descriptor = Object.getOwnPropertyDescriptor(error, property);
+					assert.strictEqual(descriptor.enumerable, false);
+					assert.strictEqual(descriptor.configurable, true);
+					if (property !== 'stack' || environment.noCapture) {
+						assert.strictEqual(descriptor.writable, true);
+					}
+				});
+				var constructor = Object.getOwnPropertyDescriptor(ErrorType.prototype, 'constructor');
+				assert.strictEqual(constructor.value, ErrorType);
+				assert.strictEqual(constructor.enumerable, false);
+				assert.strictEqual(constructor.writable, true);
+				assert.strictEqual(constructor.configurable, true);
+				var json = JSON.parse(JSON.stringify(error));
+				if (name === 'AsyncLockError') {
+					assert.deepStrictEqual(json, {});
+				} else {
+					assert.strictEqual(Object.getOwnPropertyDescriptor(error, 'key').enumerable, true);
+					assert.deepStrictEqual(json, { key: 'key' });
+				}
+			});
+		});
+	});
+
 	it('constructs and enforces maxPending without Number.isInteger', function () {
 		var context = vm.createContext({ setTimeout: setTimeout, clearTimeout: clearTimeout });
 		vm.runInContext('Number.isInteger = undefined;', context);

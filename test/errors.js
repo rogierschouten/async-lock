@@ -1,6 +1,7 @@
 'use strict';
 
 var assert = require('assert');
+var types = require('util').types;
 var AsyncLock = require('../');
 
 function check(error, name, message) {
@@ -8,6 +9,13 @@ function check(error, name, message) {
 	assert(error instanceof AsyncLock[name]);
 	assert(error instanceof AsyncLock.AsyncLockError);
 	assert(error instanceof Error);
+	assert.strictEqual(types.isNativeError(error), true);
+	if (typeof Error.isError === 'function') {
+		assert.strictEqual(Error.isError(error), true);
+	}
+	if (typeof global.structuredClone === 'function') {
+		assert.strictEqual(global.structuredClone(error).message, error.message);
+	}
 	assert.strictEqual(error.name, name);
 	assert.strictEqual(error.message, message);
 	assert.strictEqual(typeof error.stack, 'string');
@@ -17,9 +25,16 @@ function check(error, name, message) {
 		assert.strictEqual(descriptor.writable, true);
 		assert.strictEqual(descriptor.configurable, true);
 	});
+	assert.strictEqual(Object.getOwnPropertyDescriptor(error, 'stack').enumerable, false);
+	var constructor = Object.getOwnPropertyDescriptor(AsyncLock[name].prototype, 'constructor');
+	assert.strictEqual(constructor.value, AsyncLock[name]);
+	assert.strictEqual(constructor.enumerable, false);
+	assert.strictEqual(constructor.writable, true);
+	assert.strictEqual(constructor.configurable, true);
 	var json = JSON.parse(JSON.stringify(error));
-	assert.strictEqual(Object.prototype.hasOwnProperty.call(json, 'name'), false);
-	assert.strictEqual(Object.prototype.hasOwnProperty.call(json, 'message'), false);
+	['name', 'message', 'stack', 'constructor'].forEach(function (property) {
+		assert.strictEqual(Object.prototype.hasOwnProperty.call(json, property), false);
+	});
 	if (Object.prototype.hasOwnProperty.call(error, 'key')) {
 		assert.strictEqual(Object.getOwnPropertyDescriptor(error, 'key').enumerable, true);
 		assert.strictEqual(json.key, error.key);
@@ -27,6 +42,39 @@ function check(error, name, message) {
 }
 
 describe('Recognisable lock errors', function () {
+	Object.keys(require('../lib/errors')).forEach(function (name) {
+		it('constructs ' + name + ' with native identity and a clean stack', function () {
+			function createError() {
+				return new AsyncLock[name]('key');
+			}
+			var error = createError();
+			check(error, name, error.message);
+			assert.strictEqual(Object.getPrototypeOf(error), AsyncLock[name].prototype);
+			assert(error.stack.split('\n')[1].indexOf('createError') !== -1);
+		});
+	});
+
+	[true, false].forEach(function (ownConstructor) {
+		it('preserves an external subclass with an ' + (ownConstructor ? 'own' : 'inherited') + ' constructor', function () {
+			function CustomError(message) {
+				return AsyncLock.AsyncLockError.call(this, message);
+			}
+			CustomError.prototype = Object.create(AsyncLock.AsyncLockError.prototype);
+			if (ownConstructor) {
+				Object.defineProperty(CustomError.prototype, 'constructor', {
+					value: CustomError,
+					writable: true,
+					configurable: true,
+					enumerable: false
+				});
+			}
+			var error = new CustomError('custom failure');
+			check(error, 'AsyncLockError', 'custom failure');
+			assert(error instanceof CustomError);
+			assert.strictEqual(Object.getPrototypeOf(error), CustomError.prototype);
+		});
+	});
+
 	it('exports a base error for invalid acquire arguments', function () {
 		try {
 			new AsyncLock().acquire('key', null);
