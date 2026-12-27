@@ -166,7 +166,12 @@ After `fn` starts, the timeout rules below apply to all held keys.
 
 ## Domain reentrant lock
 
-Lock is reentrant in the same domain
+Lock is reentrant in the same domain. With `domainReentrant: true`, each acquisition
+captures its caller's domain when submitted, including an explicit no-domain
+state. A queued worker runs in that captured domain. A worker submitted outside
+any domain runs without inheriting the releasing holder's domain or reentry
+permission; the releasing context is restored even if the worker's completion
+callback throws.
 
 ```js
 var domain = require('domain');
@@ -231,13 +236,21 @@ lock.acquire(key, priorityFn, cb, {skipQueue: true}); // jumps queue and runs be
 ```
 
 Handover reserves the next waiter before invoking the released holder's completion
-callback. The reserved task no longer counts toward `maxPending`. A `skipQueue`
+callback, but schedules it only after that callback exits. Releasing another key
+inside the callback cannot start this reserved worker early or receive its thrown
+completion error. The reserved task no longer counts toward `maxPending`. A `skipQueue`
 task submitted in that callback or after `done()` returns can overtake other
 waiters, but cannot overtake the reserved task. Expired or aborted reservations
 are discarded and handover continues.
 
-In the current version, queued workers start in the asynchronous context active
-when the previous holder completes, which can differ from the caller's context.
+Consumed drain entries are cleared before execution. The consumed prefix is
+removed every 1024 entries or when empty, so long synchronous handover chains do
+not retain all previously executed workers. Regression tests in
+`test/domain-handover.js` cover nested releases, error attribution and domain
+transitions; `test/queue-stack.js` checks 30,000 handovers with `maxPending: 1`.
+
+Apart from the domain handling above, queued workers start in the asynchronous
+context active when the previous holder completes, which can differ from the caller's context.
 If you rely on `AsyncLocalStorage` for request tracing or log redaction, a
 temporary workaround is to wrap the worker with `AsyncResource.bind(fn)` from
 `async_hooks` in the caller's context, before passing it to `acquire`. Preserve

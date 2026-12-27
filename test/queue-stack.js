@@ -122,6 +122,46 @@ describe('Synchronous queue handover', function () {
 		assert.strictEqual(lock.isBusy(), false);
 	});
 
+	it('bounds drain storage during 30000 synchronous handovers with maxPending 1', function () {
+		var lock = new AsyncLock({ maxPending: 1 });
+		var release;
+		var runs = 0;
+		var notifications = 0;
+		var peakLength = 0;
+		var peakRetained = 0;
+		var errors = [];
+		function sample() {
+			peakLength = Math.max(peakLength, lock._queuesToDrain.length);
+			var retained = 0;
+			lock._queuesToDrain.forEach(function (entry) { if (entry !== null) retained++; });
+			peakRetained = Math.max(peakRetained, retained);
+		}
+		function enqueue() {
+			lock.acquire('key', function (done) {
+				runs++;
+				sample();
+				if (runs < 30000) enqueue();
+				done();
+				sample();
+			}, function (err) {
+				if (err) errors.push(err);
+				notifications++;
+			});
+		}
+		lock.acquire('key', function (done) { release = done; }, function (err) { assert.ifError(err); });
+		enqueue();
+		release();
+		assert.strictEqual(runs, 30000);
+		assert.strictEqual(notifications, 30000);
+		assert.deepStrictEqual(errors, []);
+		assert(peakLength <= 1024, 'peak drain length: ' + peakLength);
+		assert(peakRetained <= 1, 'peak retained entries: ' + peakRetained);
+		assert.deepStrictEqual(lock._queuesToDrain, []);
+		assert.strictEqual(lock._draining, false);
+		assert.strictEqual(Object.keys(lock.queues).length, 0);
+		assert.strictEqual(lock.isBusy(), false);
+	});
+
 	it('pauses at an asynchronous holder and resumes the remaining queue', function () {
 		var lock = new AsyncLock({maxPending: Infinity});
 		var release;
