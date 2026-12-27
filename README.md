@@ -241,7 +241,10 @@ inside the callback cannot start this reserved worker early or receive its throw
 completion error. The reserved task no longer counts toward `maxPending`. A `skipQueue`
 task submitted in that callback or after `done()` returns can overtake other
 waiters, but cannot overtake the reserved task. Expired or aborted reservations
-are discarded and handover continues.
+are discarded and handover continues. Synchronous handover runs nested independent
+releases inline up to a bounded depth (16); deeper chains and same-queue handovers
+defer execution to the active iterative drain loop, so a reserved successor may
+still be pending execution until that loop resumes.
 
 Batch completion cleans up all layers and reserves a successor for every released
 queue before notifying the caller once. Queue handover waits until that notification

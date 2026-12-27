@@ -118,6 +118,38 @@ describe('Synchronous queue handover', function () {
 		assert.strictEqual(lock._draining, false);
 	});
 
+	it('drains a newly created same-key queue synchronously inside a completion callback', function () {
+		var lock = new AsyncLock();
+		var releaseA;
+		var finishBatch;
+		var order = [];
+		var errors = [];
+		function completed(err) { if (err) errors.push(err); }
+
+		lock.acquire('a', function (done) { releaseA = done; }, completed);
+		lock.acquire('a', function (done) {
+			done();
+		}, function (err) {
+			completed(err);
+			lock.acquire(['a', 'b'], function (done) { finishBatch = done; }, completed);
+			lock.acquire('a', function (done) { order.push('a'); done(); }, completed);
+			lock.acquire('b', function (done) { order.push('b'); done(); }, completed);
+			finishBatch();
+			order.push('finish returned');
+			lock.acquire('a', function (done) {
+				order.push('reacquired a');
+				done();
+			}, completed, { maxPending: 0 });
+		});
+
+		releaseA();
+		assert.deepStrictEqual(order, ['a', 'b', 'finish returned', 'reacquired a']);
+		assert.deepStrictEqual(errors, []);
+		assert.strictEqual(lock.isBusy(), false);
+		assert.deepStrictEqual(lock._queuesToDrain, []);
+		assert.strictEqual(lock._draining, false);
+	});
+
 	['after done', 'completion callback', 'before release'].forEach(function (submission) {
 		it('preserves skipQueue order when submitted ' + submission, function () {
 			var lock = new AsyncLock();
