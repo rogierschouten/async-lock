@@ -5,6 +5,99 @@ var AsyncLock = require('../');
 
 describe('Synchronous queue handover', function () {
 
+	['after done', 'completion callback', 'before release'].forEach(function (submission) {
+		it('preserves skipQueue order when submitted ' + submission, function () {
+			var lock = new AsyncLock();
+			var releaseA;
+			var releaseC;
+			var order = [];
+			var errors = [];
+			var active = 1;
+			var maxActive = active;
+			function completed(err) { if (err) errors.push(err); }
+			function enter(name) {
+				order.push(name);
+				active++;
+				maxActive = Math.max(maxActive, active);
+			}
+			function priority() {
+				lock.acquire('key', function (done) {
+					enter('priority');
+					active--;
+					done();
+				}, completed, { skipQueue: true });
+			}
+			lock.acquire('key', function (done) { releaseA = done; }, completed);
+			lock.acquire('key', function (done) {
+				enter('B');
+				active--;
+				done();
+				if (submission === 'after done') priority();
+			}, function (err) {
+				completed(err);
+				if (submission === 'completion callback') priority();
+			});
+			lock.acquire('key', function (done) {
+				enter('C');
+				releaseC = function () { active--; done(); };
+			}, completed);
+			if (submission === 'before release') priority();
+			active--;
+			releaseA();
+			var expected = submission === 'before release' ? ['priority', 'B', 'C'] : ['B', 'C'];
+			assert.deepStrictEqual(order, expected);
+			assert.strictEqual(active, 1);
+			assert.strictEqual(lock.isBusy('key'), true);
+			releaseC();
+			if (submission !== 'before release') expected.push('priority');
+			assert.deepStrictEqual(order, expected);
+			assert.deepStrictEqual(errors, []);
+			assert.strictEqual(maxActive, 1);
+			assert.strictEqual(active, 0);
+			assert.strictEqual(lock.isBusy(), false);
+		});
+	});
+
+	it('frees pending capacity on handover while keeping the reserved key busy', function () {
+		var lock = new AsyncLock();
+		var releaseA;
+		var releaseC;
+		var order = [];
+		var errors = [];
+		var rejected = [];
+		function completed(err) { if (err) errors.push(err); }
+		function rejectWaiter(limit) {
+			lock.acquire('key', function (done) {
+				order.push('unexpected');
+				done();
+			}, function (err) { rejected.push(err); }, { maxPending: limit });
+		}
+		lock.acquire('key', function (done) { releaseA = done; }, completed);
+		lock.acquire('key', function (done) {
+			order.push('B');
+			done();
+			rejectWaiter(0);
+			lock.acquire('key', function (done) {
+				order.push('priority');
+				done();
+			}, completed, { skipQueue: true, maxPending: 1 });
+			rejectWaiter(1);
+		}, completed);
+		lock.acquire('key', function (done) {
+			order.push('C');
+			releaseC = done;
+		}, completed);
+		releaseA();
+		assert.deepStrictEqual(order, ['B', 'C']);
+		assert.deepStrictEqual(errors, []);
+		assert.strictEqual(rejected.length, 2);
+		rejected.forEach(function (err) { assert(err instanceof AsyncLock.AsyncLockMaxPendingError); });
+		releaseC();
+		assert.deepStrictEqual(order, ['B', 'C', 'priority']);
+		assert.deepStrictEqual(errors, []);
+		assert.strictEqual(lock.isBusy(), false);
+	});
+
 	it('completes a large callback queue in order without exhausting the stack', function () {
 		var lock = new AsyncLock({maxPending: Infinity});
 		var release;

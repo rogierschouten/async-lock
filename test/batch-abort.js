@@ -127,6 +127,57 @@ describe('Batch acquisition aborts', function () {
 		process.domain = previousDomain;
 	});
 
+	['single key', 'batch'].forEach(function (mode) {
+		['timeout', 'maxOccupationTime'].forEach(function (limit) {
+			it('cancels a reserved ' + mode + ' before execution on ' + limit, function () {
+				var clock = clockedLock();
+				var lock = new clock.AsyncLock();
+				var release = hold(lock, 'key');
+				var releaseNext;
+				var runs = 0;
+				var errors = [];
+				var order = [];
+				var options = {};
+				options[limit] = 10;
+				lock.acquire('key', function (done) {
+					done();
+					// Force expiration between reservation and execution without a timer race.
+					clock.tick(10);
+				}, function (err) { assert.ifError(err); });
+				lock.acquire(mode === 'batch' ? ['outer', 'key'] : 'key', function (done) {
+					runs++;
+					done();
+				}, function (err) {
+					errors.push(err);
+					lock.acquire('key', function (done) {
+						order.push('replacement');
+						done();
+					}, function (err) { assert.ifError(err); });
+				}, options);
+				lock.acquire('key', function (done) {
+					order.push('next');
+					releaseNext = done;
+				}, function (err) { assert.ifError(err); });
+				release();
+				assert.strictEqual(runs, 0);
+				assert.strictEqual(errors.length, 1);
+				var ErrorType = limit === 'timeout' ? clock.AsyncLock.AsyncLockTimeoutError :
+					clock.AsyncLock.AsyncLockMaxOccupationTimeError;
+				assert(errors[0] instanceof ErrorType);
+				assert.deepStrictEqual(order, ['next']);
+				assert.strictEqual(lock.isBusy('key'), true);
+				assert.strictEqual(lock.isBusy('outer'), false);
+				releaseNext();
+				assert.deepStrictEqual(order, ['next', 'replacement']);
+				assert.strictEqual(lock.isBusy(), false);
+				clock.tick(100);
+				assert.strictEqual(errors.length, 1);
+				assert.strictEqual(runs, 0);
+				assert.strictEqual(clock.pending(), 0);
+			});
+		});
+	});
+
 	['promise', 'callback'].forEach(function (mode) {
 		limits.forEach(function (limit) {
 			[['a', 'b'], ['a', 'b', 'c']].forEach(function (keys) {
