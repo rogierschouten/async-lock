@@ -362,7 +362,9 @@ describe('Batch acquisition aborts', function () {
 	});
 
 	limits.forEach(function (limit) {
-		it('retains execution-phase ' + limit[0] + ' and ignores late worker completion', function () {
+		var behavior = limit[0] === 'maxOccupationTime' ? 'keeps running batch locks until completion after ' :
+			'releases running batch locks and ignores late completion after ';
+		it(behavior + limit[0], function () {
 			var clock = clockedLock();
 			var lock = new clock.AsyncLock();
 			var finish;
@@ -374,6 +376,7 @@ describe('Batch acquisition aborts', function () {
 			var options = {};
 			options[limit[0]] = 10;
 			lock.acquire(['a', 'b'], function (done) { finish = done; }, function (err) {
+				assert.strictEqual(arguments.length, 2);
 				settlements++;
 				error = err;
 			}, options);
@@ -384,9 +387,19 @@ describe('Batch acquisition aborts', function () {
 			});
 			clock.tick(10);
 			assert(error instanceof clock.AsyncLock[limit[1]]);
+			assert.strictEqual(settlements, 1);
+			if (limit[0] === 'maxOccupationTime') {
+				assert.strictEqual(finishA, undefined, 'occupation timeout must keep a locked');
+				assert.strictEqual(finishB, undefined, 'occupation timeout must keep b locked');
+				assert.strictEqual(lock.isBusy('a'), true);
+				assert.strictEqual(lock.isBusy('b'), true);
+			} else {
+				assert.strictEqual(typeof finishA, 'function');
+				assert.strictEqual(typeof finishB, 'function');
+			}
+			finish(null, 'late');
 			assert.strictEqual(typeof finishA, 'function');
 			assert.strictEqual(typeof finishB, 'function');
-			finish(null, 'late');
 			finish(null, 'duplicate');
 			assert.deepStrictEqual(successors, []);
 			assert.strictEqual(lock.isBusy('a'), true);
@@ -398,5 +411,71 @@ describe('Batch acquisition aborts', function () {
 			assert.strictEqual(clock.pending(), 0);
 			assert.strictEqual(lock.isBusy(), false);
 		});
+	});
+
+	['fulfillment', 'rejection'].forEach(function (outcome) {
+		it('keeps every key after occupation timeout until the batch worker promise ' + outcome, function () {
+			var clock = clockedLock();
+			var lock = new clock.AsyncLock();
+			var finish;
+			var successors = [];
+			var first = lock.acquire(['a', 'b'], function () {
+				return new Promise(function (resolve, reject) {
+					finish = outcome === 'rejection' ? reject : resolve;
+				});
+			}, { maxOccupationTime: 10 });
+			var next = ['a', 'b'].map(function (key) {
+				return lock.acquire(key, function () { successors.push(key); });
+			});
+			clock.tick(10);
+			return first.then(function () {
+				assert.fail('The running batch must exceed its occupation limit');
+			}, function (error) {
+				assert(error instanceof clock.AsyncLock.AsyncLockMaxOccupationTimeError);
+				assert.deepStrictEqual(successors, []);
+				assert.strictEqual(lock.isBusy('a'), true);
+				assert.strictEqual(lock.isBusy('b'), true);
+				finish();
+				return Promise.all(next);
+			}).then(function () {
+				assert.deepStrictEqual(successors, ['a', 'b']);
+				assert.strictEqual(clock.pending(), 0);
+				assert.strictEqual(lock.isBusy(), false);
+			});
+		});
+	});
+
+	it('keeps batch execution timers active after occupation timeout and ignores late completion', function () {
+		var clock = clockedLock();
+		var lock = new clock.AsyncLock();
+		var finish;
+		var releases = [];
+		var settlements = 0;
+		var successors = [];
+		lock.acquire(['a', 'b'], function (done) { finish = done; }, function (error) {
+			settlements++;
+			assert(error instanceof clock.AsyncLock.AsyncLockMaxOccupationTimeError);
+		}, { maxOccupationTime: 10, maxExecutionTime: 20 });
+		['a', 'b'].forEach(function (key) {
+			lock.acquire(key, function (done) { releases.push(done); }, function (error) { assert.ifError(error); });
+			lock.acquire(key, function (done) { successors.push(key); done(); }, function (error) { assert.ifError(error); });
+		});
+		clock.tick(10);
+		assert.strictEqual(settlements, 1);
+		assert.strictEqual(releases.length, 0);
+		assert.strictEqual(clock.pending(), 2, 'both execution timers must remain active');
+		clock.tick(10);
+		assert.strictEqual(releases.length, 2);
+		assert.strictEqual(clock.pending(), 0);
+		assert.strictEqual(settlements, 1);
+		finish();
+		finish();
+		assert.deepStrictEqual(successors, []);
+		assert.strictEqual(lock.isBusy('a'), true);
+		assert.strictEqual(lock.isBusy('b'), true);
+		releases.forEach(function (release) { release(); });
+		assert.deepStrictEqual(successors, ['a', 'b']);
+		assert.strictEqual(settlements, 1);
+		assert.strictEqual(lock.isBusy(), false);
 	});
 });

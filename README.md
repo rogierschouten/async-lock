@@ -146,7 +146,9 @@ with native promises, Q and Bluebird, including falsy rejection reasons.
 `timeout` applies separately to each key. If acquisition fails before `fn` starts
 because of `timeout`, `maxPending`, `maxOccupationTime`, or `maxExecutionTime`,
 the batch releases any locks it has acquired and removes its pending queue entries.
-The worker is not run.
+The worker is not run. Once `fn` has started, `maxOccupationTime` only reports an
+error; all acquired locks remain held until the worker completes or
+`maxExecutionTime` expires.
 
 ## Domain reentrant lock
 
@@ -185,12 +187,14 @@ lock.acquire(key, fn, function(err, ret) {
 var lock = new AsyncLock({maxOccupationTime: 3000});
 lock.acquire(key, fn, function(err, ret) {
 	// occupation time exceeded error will be returned here if job not completed in given time
+	// A running worker keeps its locks until it completes or maxExecutionTime expires.
 });
 
 // Specify max execution time - max amount of time allowed between acquiring the lock and completing execution
 var lock = new AsyncLock({maxExecutionTime: 3000});
 lock.acquire(key, fn, function(err, ret) {
 	// execution time exceeded error will be returned here if job not completed in given time
+	// The locks are released, so queued tasks can start even if fn is still running.
 });
 
 // Set max pending tasks - max number of tasks allowed in the queue at a time
@@ -235,11 +239,25 @@ The exported queue error types are `AsyncLockTimeoutError`,
 They are available on the `AsyncLock` constructor and reach both callbacks and
 promise rejection handlers. Existing error messages are preserved.
 
-When `maxOccupationTime` expires while a task owns the lock, the next queued
-task can acquire it. If it expires while waiting, that task is skipped without
-releasing the current holder. A timeout does not cancel the work in `fn`; stop
-any ongoing work yourself so it cannot overlap the next task. Completing a
-timed-out task later does not release another task's lock.
+When `maxOccupationTime` expires while a worker is running, the caller receives
+`AsyncLockMaxOccupationTimeError` once, but the worker keeps its lock (or all its
+locks for a batch). This preserves the v1.5.0 mutual exclusion boundary: the caller
+can clean up in its error callback or `.catch()` handler before calling the
+worker's completion callback or settling its returned promise. Only then can
+queued tasks start; worker completion does not notify the caller a second time.
+A worker that never completes keeps its locks unless `maxExecutionTime` is enabled.
+
+If `maxOccupationTime` expires while waiting, the entry is removed immediately,
+freeing `maxPending` capacity without releasing the current holder. If a batch
+has only acquired some of its keys, it releases those locks and removes its
+waiting entries without running `fn`.
+
+`maxExecutionTime` releases the locks and advances the queues when it expires,
+even if `maxOccupationTime` has already notified the caller. It does not cancel
+the work in `fn`; stop any ongoing work yourself so it cannot overlap the next
+task. Late completion does not release another task's lock or notify the caller
+again. Regression coverage is in `test/occupation.js`, `test/batch-abort.js` and
+`test/expired-queue.js`.
 
 ## Changelog
 

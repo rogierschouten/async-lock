@@ -175,15 +175,15 @@ describe('AsyncLock Tests', function () {
 		.catch(function (err) {
 			// max occupation time is passed
 			console.log(err);
-			assert.equal(++order, 2);
-			// The timeout released the lock; finishing late must not release it again.
+			assert.equal(++order, 1);
+			// Clean up before releasing the lock.
 			maxOccupationTimeExceeded = true;
 			callBack();
 		});
 
 		lock.acquire('key', function (cb) {
-			// Should be executed first
-			assert.equal(++order, 1);
+			// Should execute only after the timed-out task releases the lock.
+			assert.equal(++order, 2);
 			cb();
 		});
 	});

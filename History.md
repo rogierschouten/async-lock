@@ -14,7 +14,7 @@ Unreleased
 * Honor per-acquisition zero overrides for `timeout`, `maxOccupationTime`, `maxExecutionTime` and `maxPending`.
 * Handle empty-string and numeric-zero keys correctly in `isBusy`.
 * Expose typed lock errors for invalid usage, timeouts and pending limits.
-* Advance the queue when a running task exceeds `maxOccupationTime`, without letting late completion release the next holder.
+* Restore the v1.5.0 mutual exclusion boundary for running single-key and batch workers: `maxOccupationTime` reports an error once without releasing their locks until worker completion or `maxExecutionTime`. Preserve immediate removal of expired waiters and cleanup of batches that have not started. Keep `maxExecutionTime` queue advancement and protection against late completion releasing the next holder; cover these boundaries in the occupation, batch-abort and expired-queue tests.
 * Add GitHub Actions CI for Node.js 20, 22 and 24.
 * Run Mocha through its CLI to fix test compatibility with Node.js 20 and 22.
 
