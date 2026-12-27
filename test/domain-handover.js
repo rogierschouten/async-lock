@@ -307,18 +307,117 @@ describe('Domain queue handover', function () {
 
 	it('terminates domainless isolation cleanly when process.domain was assigned manually', function () {
 		var lock = new AsyncLock({ domainReentrant: true });
+		var outer = domain.create();
 		var manual = domain.create();
 		var release;
 		var observedDomain;
+		var observedActive;
 		lock.acquire('key', function (done) { release = done; }, completed);
 		lock.acquire('key', function (done) {
 			observedDomain = process.domain || null;
+			observedActive = domain.active || null;
 			done();
 		}, completed);
-		process.domain = manual;
-		release();
+		inDomain(outer, function () {
+			process.domain = manual;
+			release();
+			assert.strictEqual(process.domain, manual);
+			assert.strictEqual(domain.active, outer);
+			process.domain = outer;
+		});
 		assert.strictEqual(observedDomain, null);
-		assert.strictEqual(process.domain, manual);
+		assert.strictEqual(observedActive, null);
+		assert.strictEqual(process.domain || null, null);
+		assert.strictEqual(domain.active || null, null);
 		assert.strictEqual(lock.isBusy(), false);
+	});
+
+	[
+		{ label: 'single-key callback', keys: 'a', promise: false, releaseInA: false },
+		{ label: 'single-key promise', keys: 'a', promise: true, releaseInA: false },
+		{ label: 'batch callback', keys: ['a', 'x'], promise: false, releaseInA: false },
+		{ label: 'batch promise', keys: ['a', 'x'], promise: true, releaseInA: false },
+		{ label: 'single-key callback released from domain A', keys: 'a', promise: false, releaseInA: true }
+	].forEach(function (scenario) {
+		it('does not leak domain when an EventEmitter listener throws (' + scenario.label + ')', function () {
+			var lock = new AsyncLock({ domainReentrant: true });
+			var domainA = scenario.releaseInA ? domain.create() : null;
+			var domainB = domain.create();
+			var releaseA;
+			var releaseC;
+			var expected = new Error('emitter listener failed');
+			var notifications = 0;
+			var receivedError = null;
+			var order = [];
+
+			lock.acquire('a', function (done) { releaseA = done; }, completed);
+
+			var queuedPromise;
+			inDomain(domainB, function () {
+				lock.acquire('c', function (done) { releaseC = done; }, completed);
+				var worker = scenario.promise ? function () {
+					var emitter = new EventEmitter();
+					emitter.on('work', function () { throw expected; });
+					emitter.emit('work');
+				} : function (done) {
+					var emitter = new EventEmitter();
+					emitter.on('work', function () { throw expected; });
+					emitter.emit('work');
+					done();
+				};
+				if (scenario.promise) {
+					queuedPromise = lock.acquire(scenario.keys, worker).then(function () {
+						throw new Error('Expected worker rejection');
+					}, function (err) {
+						notifications++;
+						receivedError = err;
+					});
+				} else {
+					lock.acquire(scenario.keys, worker, function (err) {
+						notifications++;
+						receivedError = err;
+					});
+				}
+			});
+
+			var afterReleaseDomain;
+			var afterReleaseActive;
+			if (domainA) {
+				inDomain(domainA, function () {
+					releaseA();
+					afterReleaseDomain = process.domain;
+					afterReleaseActive = domain.active;
+				});
+				assert.strictEqual(afterReleaseDomain, domainA);
+				assert.strictEqual(afterReleaseActive, domainA);
+			} else {
+				releaseA();
+			}
+
+			assert.strictEqual(process.domain || null, null);
+			assert.strictEqual(domain.active || null, null);
+			assert.strictEqual(new EventEmitter().domain || null, null);
+
+			lock.acquire('c', function (done) {
+				order.push('c entered');
+				done();
+			}, completed);
+			assert.deepStrictEqual(order, []);
+			assert.strictEqual(lock.isBusy('c'), true);
+			releaseC();
+			order.push('c released');
+			assert.deepStrictEqual(order, ['c entered', 'c released']);
+
+			if (queuedPromise) {
+				return queuedPromise.then(function () {
+					assert.strictEqual(notifications, 1);
+					assert.strictEqual(receivedError, expected);
+					assert.strictEqual(lock.isBusy(), false);
+				});
+			}
+			assert.strictEqual(notifications, 1);
+			assert.strictEqual(receivedError, expected);
+			assert.strictEqual(lock.isBusy(), false);
+		});
 	});
 });
