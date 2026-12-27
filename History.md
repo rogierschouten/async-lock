@@ -8,6 +8,7 @@ Unreleased
 * Use iterative queue handover and batch acquisition/release to avoid stack overflows in large synchronous queues, large batches and cross-key release chains (#77 and follow-up fixes).
 * Preserve queue handover when completion callbacks throw or reacquire the same key (#74). Only released keys advance their queues; a throw before release does not let waiters run.
 * Reserve the next waiter before completion callbacks and iterative execution so later `skipQueue` submissions cannot overtake it. Free its `maxPending` capacity immediately and discard expired or aborted reservations safely.
+* Reserve successors for all released batch keys before notifying the caller, replacing per-key reservation interleaved with notification. Preserve `skipQueue` order and pending capacity on normal completion and partial acquisition failure; recover cancelled reservations and remove empty released queues without interrupting other keys' handovers.
 * Complete empty batches in callback mode for callback-, value- and promise-returning workers (#75). Propagate completion callback errors from synchronous `acquire()` or asynchronous `done()` unchanged for callback-style workers, without duplicate notification; value- or promise-returning workers retain promise-continuation error propagation.
 * Preserve falsy promise rejection reasons for single-key and batch acquisitions (#76).
 * Remove expired waiters promptly to free pending capacity without releasing the current holder (#73).

@@ -243,6 +243,16 @@ task submitted in that callback or after `done()` returns can overtake other
 waiters, but cannot overtake the reserved task. Expired or aborted reservations
 are discarded and handover continues.
 
+Batch completion cleans up all layers and reserves a successor for every released
+queue before notifying the caller once. Queue handover waits until that notification
+returns, including when a reservation expires or another batch cancels it during
+the callback. Released queues then advance in key order, or are removed if empty.
+A successor's exception does not block the other keys: the caller's callback error
+takes precedence, otherwise the first handover error is propagated. Regression
+tests in `test/batch-abort.js` cover normal completion, synchronous acquisition
+failure and timeout aborts, including `skipQueue`, pending capacity and expired
+reservations. Running batches retain the `maxOccupationTime` behavior described below.
+
 Consumed drain entries are cleared before execution. The consumed prefix is
 removed every 1024 entries or when empty, so long synchronous handover chains do
 not retain all previously executed workers. Regression tests in

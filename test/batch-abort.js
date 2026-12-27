@@ -127,6 +127,236 @@ describe('Batch acquisition aborts', function () {
 		process.domain = previousDomain;
 	});
 
+	['completion', 'maxPending failure', 'timeout abort'].forEach(function (mode) {
+		function setup(onNotify) {
+			var clock = clockedLock();
+			var lock = new clock.AsyncLock();
+			var releaseC = mode === 'completion' ? null : hold(lock, 'c');
+			var releaseB = mode === 'maxPending failure' ? hold(lock, 'b') : null;
+			var options = { timeout: 10, maxOccupationTime: 100 };
+			var finish;
+			var runs = 0;
+			var notifications = 0;
+			var error;
+			var result;
+			lock.acquire(mode === 'completion' ? ['a', 'b'] : ['a', 'b', 'c'], function (done) {
+				runs++;
+				finish = done;
+			}, function (err, value) {
+				notifications++;
+				error = err;
+				result = value;
+				onNotify();
+			}, options);
+			return {
+				lock: lock,
+				clock: clock,
+				release: function () {
+					if (mode === 'completion') finish(null, 42);
+					else if (mode === 'maxPending failure') {
+						// Admit the batch at b, then fail synchronously when it reaches c.
+						options.maxPending = 0;
+						releaseB();
+					} else clock.tick(10);
+				},
+				verify: function () {
+					if (releaseC) releaseC();
+					assert.strictEqual(clock.pending(), 0);
+					clock.tick(100);
+					assert.strictEqual(notifications, 1);
+					assert.strictEqual(runs, mode === 'completion' ? 1 : 0);
+					if (mode === 'completion') {
+						assert.ifError(error);
+						assert.strictEqual(result, 42);
+					} else {
+						var ErrorType = mode === 'maxPending failure' ? clock.AsyncLock.AsyncLockMaxPendingError :
+							clock.AsyncLock.AsyncLockTimeoutError;
+						assert(error instanceof ErrorType);
+						assert.strictEqual(error.key, 'c');
+					}
+					assert.strictEqual(clock.pending(), 0);
+					assert.deepStrictEqual(Object.keys(lock.queues), []);
+					assert.strictEqual(lock.isBusy(), false);
+				}
+			};
+		}
+
+		it('reserves every released key before skipQueue submissions on ' + mode, function () {
+			var order = [];
+			var errors = [];
+			function completed(err) { if (err) errors.push(err); }
+			var state = setup(function () {
+				order.push('callback');
+				['P1', 'P2'].forEach(function (name) {
+					state.lock.acquire('b', function (done) { order.push(name); done(); }, completed, { skipQueue: true });
+				});
+				order.push('callback returned');
+			});
+			['a', 'b'].forEach(function (key) {
+				state.lock.acquire(key, function (done) { order.push(key.toUpperCase()); done(); }, completed);
+			});
+			state.release();
+			assert.deepStrictEqual(order, ['callback', 'callback returned', 'A', 'B', 'P2', 'P1']);
+			assert.deepStrictEqual(errors, []);
+			state.verify();
+		});
+
+		it('frees pending capacity on every released key before notification on ' + mode, function () {
+			var order = [];
+			var errors = [];
+			var capacity;
+			function completed(err) { if (err) errors.push(err); }
+			var state = setup(function () {
+				capacity = [state.lock.isBusy('b'), state.lock.queues.b.length];
+				state.lock.acquire('b', function (done) { order.push('P'); done(); }, completed, { maxPending: 1 });
+				capacity.push(state.lock.queues.b.length);
+			});
+			['a', 'b'].forEach(function (key) {
+				state.lock.acquire(key, function (done) { order.push(key.toUpperCase()); done(); }, completed);
+			});
+			state.release();
+			assert.deepStrictEqual(errors, []);
+			assert.deepStrictEqual(capacity, [true, 0, 1]);
+			assert.deepStrictEqual(order, ['A', 'B', 'P']);
+			state.verify();
+		});
+
+		it('frees a later key when its only reserved waiter expires during ' + mode, function () {
+			var order = [];
+			var errors = [];
+			var timeoutError;
+			var releaseReacquired;
+			var idle;
+			function completed(err) { if (err) errors.push(err); }
+			var state = setup(function () {
+				state.clock.tick(20);
+				idle = [state.lock.isBusy('b'), state.lock.queues.b, state.clock.pending()];
+				state.lock.acquire('b', function (done) {
+					order.push('reacquired');
+					releaseReacquired = done;
+				}, completed, { maxPending: 0 });
+			});
+			state.lock.acquire('a', function (done) { order.push('A'); done(); }, completed);
+			state.lock.acquire('b', function (done) { order.push('expired'); done(); }, function (err) {
+				timeoutError = err;
+			}, { timeout: 20 });
+			state.release();
+			assert(timeoutError instanceof state.clock.AsyncLock.AsyncLockTimeoutError);
+			assert.strictEqual(timeoutError.key, 'b');
+			assert.deepStrictEqual(idle, [false, undefined, 0]);
+			assert.deepStrictEqual(errors, []);
+			assert.deepStrictEqual(order, ['reacquired', 'A']);
+			assert.strictEqual(state.lock.isBusy('b'), true);
+			releaseReacquired();
+			state.verify();
+		});
+
+		it('hands over a later key when the first of two waiters expires during ' + mode, function () {
+			var order = [];
+			var errors = [];
+			var timeoutError;
+			var releaseNext;
+			var waiting;
+			function completed(err) { if (err) errors.push(err); }
+			var state = setup(function () {
+				waiting = state.lock.queues.b.length;
+				state.clock.tick(20);
+				order.push('callback returned');
+			});
+			state.lock.acquire('a', function (done) { done(); }, completed);
+			state.lock.acquire('b', function (done) { order.push('expired'); done(); }, function (err) {
+				timeoutError = err;
+			}, { timeout: 20 });
+			state.lock.acquire('b', function (done) { order.push('B2'); releaseNext = done; }, completed);
+			state.release();
+			assert.strictEqual(waiting, 1);
+			assert(timeoutError instanceof state.clock.AsyncLock.AsyncLockTimeoutError);
+			assert.strictEqual(timeoutError.key, 'b');
+			assert.deepStrictEqual(order, ['callback returned', 'B2']);
+			assert.strictEqual(state.lock.isBusy('b'), true);
+			state.lock.acquire('b', function (done) { order.push('after B2'); done(); }, completed);
+			assert.deepStrictEqual(order, ['callback returned', 'B2']);
+			releaseNext();
+			assert.deepStrictEqual(order, ['callback returned', 'B2', 'after B2']);
+			assert.deepStrictEqual(errors, []);
+			state.verify();
+		});
+
+		it('removes an empty released queue when both waiters expire during ' + mode, function () {
+			var errors = [];
+			var runs = 0;
+			var state = setup(function () { state.clock.tick(20); });
+			state.lock.acquire('a', function (done) { done(); }, function (err) { assert.ifError(err); });
+			[1, 2].forEach(function () {
+				state.lock.acquire('b', function (done) { runs++; done(); }, function (err) {
+					errors.push(err);
+				}, { timeout: 20 });
+			});
+			state.release();
+			assert.strictEqual(runs, 0);
+			assert.strictEqual(errors.length, 2);
+			errors.forEach(function (err) {
+				assert(err instanceof state.clock.AsyncLock.AsyncLockTimeoutError);
+				assert.strictEqual(err.key, 'b');
+			});
+			assert.strictEqual(state.lock.isBusy('b'), false);
+			assert.strictEqual(state.lock.queues.b, undefined);
+			state.lock.acquire('b', function (done) { runs++; done(); }, function (err) {
+				assert.ifError(err);
+			}, { maxPending: 0 });
+			assert.strictEqual(runs, 1);
+			state.verify();
+		});
+
+		it('recovers a later reservation invalidated by another batch abort during ' + mode, function () {
+			var order = [];
+			var error;
+			var state = setup(function () {
+				state.clock.tick(20);
+				order.push('callback returned');
+			});
+			state.lock.acquire('a', function (done) { order.push('A'); done(); }, function (err) { assert.ifError(err); });
+			state.lock.acquire(['outer', 'b'], function (done) { order.push('aborted'); done(); }, function (err) {
+				error = err;
+			}, { timeout: 20 });
+			state.lock.acquire('b', function (done) { order.push('B2'); done(); }, function (err) { assert.ifError(err); });
+			state.release();
+			assert(error instanceof state.clock.AsyncLock.AsyncLockTimeoutError);
+			assert.strictEqual(error.key, 'b');
+			assert.deepStrictEqual(order, ['callback returned', 'A', 'B2']);
+			assert.strictEqual(state.lock.isBusy('outer'), false);
+			state.verify();
+		});
+	});
+
+	[new Error('first successor failed'), false].forEach(function (firstError, index) {
+		it('preserves the first drain error ' + index + ' while handing over every released key', function () {
+			var lock = new AsyncLock();
+			var finish;
+			var order = [];
+			var threw = false;
+			var caught;
+			var notifications = 0;
+			lock.acquire(['a', 'b', 'c'], function (done) { finish = done; }, function (err) {
+				assert.ifError(err);
+				notifications++;
+			});
+			['a', 'b'].forEach(function (key) {
+				lock.acquire(key, function (done) {
+					order.push(key);
+					throw key === 'a' ? firstError : new Error('second successor failed');
+				}, function (err) { throw err; });
+			});
+			lock.acquire('c', function (done) { order.push('c'); done(); }, function (err) { assert.ifError(err); });
+			try { finish(); } catch (err) { threw = true; caught = err; }
+			assert.strictEqual(threw, true);
+			assert.strictEqual(caught, firstError);
+			assert.strictEqual(notifications, 1);
+			assert.deepStrictEqual(order, ['a', 'b', 'c']);
+			assert.strictEqual(lock.isBusy(), false);
+		});
+	});
+
 	['single key', 'batch'].forEach(function (mode) {
 		['timeout', 'maxOccupationTime'].forEach(function (limit) {
 			it('cancels a reserved ' + mode + ' before execution on ' + limit, function () {
