@@ -8,6 +8,7 @@
     "email": "github@workingcode.ninja"
   },
   "private": false,
+  "main": "index.js",
   "browser": "lib/index.js",
   "unpkg": "lib/index.js",
   "jsdelivr": "lib/index.js",

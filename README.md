@@ -66,6 +66,11 @@ without a module loader or a bundler:
 </script>
 ```
 
+For production, pin the CDN URL to an exact published version that includes
+browser-script support, using `async-lock@<version>/lib/index.js` in place of
+`async-lock/lib/index.js`. This support is currently unreleased; use a local copy
+of `lib/index.js` until a release includes it.
+
 The script includes the typed error constructors as properties of `AsyncLock`.
 Use a browser with native `Promise` support or pass `opts.Promise`. Node's
 `domainReentrant` option requires a `process.domain` implementation and is not
@@ -98,6 +103,10 @@ lock.acquire(key, function() {
 
 ## Error Handling
 
+In Promise mode, `return new Error(...)` resolves successfully with the error
+object as its value. To fail the acquisition, `throw` the error or return a
+rejected promise. For a callback-style worker, pass the error to `done(err)`.
+
 ```js
 // Callback mode
 lock.acquire(key, function(done) {
@@ -125,30 +134,35 @@ once, in the order of their first occurrence. The key array is not modified.
 Callers locking overlapping sets of keys concurrently must use a consistent key
 order to avoid deadlocks.
 
-Batch acquisition and queue handover use iterative loops. This avoids the stack
-overflows that nested acquisitions and synchronous cross-key releases could
-cause. A queued task advances its key only after releasing it, including when
-its completion callback throws. A throw before release leaves that key's waiters
-blocked. Regression tests in `test/queue-stack.js` cover 1,000 linked batches,
-5,000-key callback and promise batches, and 10,000 synchronous waiters, including
-asynchronous pauses and throwing successors. These changes do not remove the
-need for a consistent key order or the configured queue and time limits.
+For an empty key array and a callback-style worker, an error thrown by the
+completion callback propagates unchanged from synchronous `acquire()` or
+asynchronous `done()`. Worker errors before `done()` reach the callback once;
+duplicate completion and worker errors after `done()` returns normally are
+ignored. For value- or promise-returning workers, completion callback errors
+reject an internal promise continuation that callback-mode `acquire()` does not
+return.
+
+Batch acquisition, release and queue handover use iterative loops to avoid stack
+overflows in large batches, synchronous queues and cross-key releases. A
+completion callback that throws does not block handover of a released key;
+a throw before release does not advance that key's queue. Consistent key order
+and the configured queue and time limits still apply.
 
 In Promise mode, a callback-style worker's `done(err, value)` releases the held
 keys synchronously before the returned batch promise adopts `value`. This lets
 `done(null, lock.acquire(firstKey, nextWorker))` complete without holding
 `firstKey` while awaiting the result.
-Returning that acquisition directly from a promise-style worker still waits for
-it before releasing the keys. The batch uses one result promise, without a
-promise per key. Regression tests in `test/batch-promise.js` cover this behavior
-with native promises, Q and Bluebird, including falsy rejection reasons.
+Returning that acquisition from a promise-style worker waits for it before
+releasing the keys and can deadlock. Batches use one result promise, without a
+promise per key, and preserve falsy rejection reasons with native promises, Q
+and Bluebird.
 
-`timeout` applies separately to each key. If acquisition fails before `fn` starts
-because of `timeout`, `maxPending`, `maxOccupationTime`, or `maxExecutionTime`,
-the batch releases any locks it has acquired and removes its pending queue entries.
-The worker is not run. Once `fn` has started, `maxOccupationTime` only reports an
-error; all acquired locks remain held until the worker completes or
-`maxExecutionTime` expires.
+Timers apply separately to each key: `timeout` covers waiting for that key,
+`maxOccupationTime` covers waiting and holding it, and `maxExecutionTime` starts
+when it is acquired, including time spent waiting for later keys. If any timer
+or `maxPending` prevents the batch from starting `fn`, it releases acquired locks
+and removes pending entries before reporting the error. The worker does not run.
+After `fn` starts, the timeout rules below apply to all held keys.
 
 ## Domain reentrant lock
 
@@ -208,7 +222,7 @@ lock.isBusy();
 
 // Use your own promise library instead of the global Promise variable
 var lock = new AsyncLock({Promise: require('bluebird')}); // Bluebird
-var lock = new AsyncLock({Promise: require('q')}); // Q
+var lock = new AsyncLock({Promise: require('q').Promise}); // Q
 
 // Add a task to the front of the queue waiting for a given lock
 lock.acquire(key, fn1, cb); // runs immediately
@@ -216,10 +230,25 @@ lock.acquire(key, fn2, cb); // added to queue
 lock.acquire(key, priorityFn, cb, {skipQueue: true}); // jumps queue and runs before fn2
 ```
 
+Handover reserves the next waiter before invoking the released holder's completion
+callback. The reserved task no longer counts toward `maxPending`. A `skipQueue`
+task submitted in that callback or after `done()` returns can overtake other
+waiters, but cannot overtake the reserved task. Expired or aborted reservations
+are discarded and handover continues.
+
+In the current version, queued workers start in the asynchronous context active
+when the previous holder completes, which can differ from the caller's context.
+If you rely on `AsyncLocalStorage` for request tracing or log redaction, a
+temporary workaround is to wrap the worker with `AsyncResource.bind(fn)` from
+`async_hooks` in the caller's context, before passing it to `acquire`. Preserve
+the original `fn.length` in any wrapper: exactly one parameter selects a
+callback-style worker; other arities select a value- or promise-returning worker.
+
 ## Recognising lock errors
 
 Errors raised by the lock inherit from `AsyncLock.AsyncLockError` and `Error`.
-Errors thrown or returned by your worker are passed through unchanged:
+Worker failures passed to `done(err)`, thrown, or used to reject a returned
+promise are passed through unchanged:
 
 ```js
 lock.acquire(key, fn).catch(function (err) {
@@ -240,24 +269,21 @@ They are available on the `AsyncLock` constructor and reach both callbacks and
 promise rejection handlers. Existing error messages are preserved.
 
 When `maxOccupationTime` expires while a worker is running, the caller receives
-`AsyncLockMaxOccupationTimeError` once, but the worker keeps its lock (or all its
-locks for a batch). This preserves the v1.5.0 mutual exclusion boundary: the caller
-can clean up in its error callback or `.catch()` handler before calling the
-worker's completion callback or settling its returned promise. Only then can
-queued tasks start; worker completion does not notify the caller a second time.
-A worker that never completes keeps its locks unless `maxExecutionTime` is enabled.
+`AsyncLockMaxOccupationTimeError` once. The worker keeps all its locks until it
+completes or `maxExecutionTime` expires, preserving the v1.5.0 mutual exclusion
+boundary. The caller can clean up in its error callback or `.catch()` before
+completing the worker. A worker that never completes keeps its locks unless
+`maxExecutionTime` is enabled.
 
 If `maxOccupationTime` expires while waiting, the entry is removed immediately,
-freeing `maxPending` capacity without releasing the current holder. If a batch
-has only acquired some of its keys, it releases those locks and removes its
-waiting entries without running `fn`.
+freeing `maxPending` capacity without releasing the current holder. Batches that
+have not started `fn` release partially acquired locks as described above.
 
 `maxExecutionTime` releases the locks and advances the queues when it expires,
-even if `maxOccupationTime` has already notified the caller. It does not cancel
-the work in `fn`; stop any ongoing work yourself so it cannot overlap the next
-task. Late completion does not release another task's lock or notify the caller
-again. Regression coverage is in `test/occupation.js`, `test/batch-abort.js` and
-`test/expired-queue.js`.
+even if `maxOccupationTime` has already notified the caller. Neither timeout
+cancels work already running in `fn`; stop that work yourself to prevent overlap
+after an execution timeout. Late completion does not release another task's lock
+or notify the caller again.
 
 ## Changelog
 

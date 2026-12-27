@@ -1,22 +1,20 @@
 Unreleased
 ==================
-* Replace recursive cross-key handover and batch acquisition/release with iterative loops; preserve exclusion when a queued task throws before releasing its key.
-* Restore synchronous Promise-mode batch handover and avoid self-deadlock when a callback result reacquires an outer key; retain falsy rejections without allocating an intermediate promise per key.
-* Fix partial batch acquisition failures by releasing acquired locks and removing pending queue entries before reporting the error, without running the worker.
-* Restore ES5 constructor compatibility by removing the `Number.isInteger` dependency.
-* Keep lock error `name` and `message` properties non-enumerable.
-* Avoid stack overflows when draining large queues of synchronously completing tasks.
-* Preserve falsy promise rejection reasons for single-key and batch acquisitions.
-* Support loading `lib/index.js` directly as a browser script and add browser/CDN entry points.
-* Keep queue handover safe when completion callbacks throw or reacquire the same key.
-* Complete empty key batches correctly in callback mode.
-* Remove expired queue entries promptly to free pending capacity.
-* Honor per-acquisition zero overrides for `timeout`, `maxOccupationTime`, `maxExecutionTime` and `maxPending`.
-* Handle empty-string and numeric-zero keys correctly in `isBusy`.
-* Expose typed lock errors for invalid usage, timeouts and pending limits.
-* Restore the v1.5.0 mutual exclusion boundary for running single-key and batch workers: `maxOccupationTime` reports an error once without releasing their locks until worker completion or `maxExecutionTime`. Preserve immediate removal of expired waiters and cleanup of batches that have not started. Keep `maxExecutionTime` queue advancement and protection against late completion releasing the next holder; cover these boundaries in the occupation, batch-abort and expired-queue tests.
-* Add GitHub Actions CI for Node.js 20, 22 and 24.
-* Run Mocha through its CLI to fix test compatibility with Node.js 20 and 22.
+* Expose typed lock errors for invalid usage, timeouts and pending limits, preserving existing messages and queue keys (#69). Preserve native `Error` identity and external subclasses where `Object.setPrototypeOf` is available, with an ES5 fallback. Keep `name`, `message`, `stack` and prototype `constructor` non-enumerable; queue `key` remains enumerable.
+* Support loading `lib/index.js` as a browser script with `AsyncLock` and its typed errors exposed globally; add browser/CDN entry points while retaining CommonJS support (#70).
+* Restore ES5 constructor compatibility by removing the `Number.isInteger` dependency while retaining `maxPending` validation.
+* Abort partial batch acquisitions on queue limits or timeouts: release acquired locks and remove pending entries before reporting the error, without running the worker. Preserve per-key timer boundaries.
+* Release batch keys synchronously when a callback-style worker calls `done` in Promise mode, before adopting its result. Avoid self-deadlock when that result reacquires a held key, without allocating an intermediate promise per key.
+* Use iterative queue handover and batch acquisition/release to avoid stack overflows in large synchronous queues, large batches and cross-key release chains (#77 and follow-up fixes).
+* Preserve queue handover when completion callbacks throw or reacquire the same key (#74). Only released keys advance their queues; a throw before release does not let waiters run.
+* Reserve the next waiter before completion callbacks and iterative execution so later `skipQueue` submissions cannot overtake it. Free its `maxPending` capacity immediately and discard expired or aborted reservations safely.
+* Complete empty batches in callback mode for callback-, value- and promise-returning workers (#75). Propagate completion callback errors from synchronous `acquire()` or asynchronous `done()` unchanged for callback-style workers, without duplicate notification; value- or promise-returning workers retain promise-continuation error propagation.
+* Preserve falsy promise rejection reasons for single-key and batch acquisitions (#76).
+* Remove expired waiters promptly to free pending capacity without releasing the current holder (#73).
+* Honor per-acquisition zero overrides for `timeout`, `maxOccupationTime`, `maxExecutionTime` and `maxPending` (#71).
+* Handle empty-string and numeric-zero keys correctly in `isBusy` (#72).
+* Correct the occupation-timeout handling from #68: preserve the v1.5.0 mutual exclusion boundary for running single-key and batch workers. `maxOccupationTime` reports an error once and holds locks until worker completion or `maxExecutionTime`; `maxExecutionTime` still releases locks and advances queues after an occupation error. Neither timeout cancels running work, and late completion cannot release the next holder or notify the caller twice.
+* Add GitHub Actions CI for Node.js 20, 22 and 24 (#78) and run Mocha through its CLI for Node.js 20/22 compatibility (#79).
 
 1.5.0
 ==================
