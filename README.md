@@ -2,7 +2,7 @@
 
 Lock on asynchronous code
 
-[![Build Status](https://travis-ci.org/rogierschouten/async-lock.svg?branch=master)](https://travis-ci.org/rogierschouten/async-lock)
+[![CI](https://github.com/rogierschouten/async-lock/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/rogierschouten/async-lock/actions/workflows/ci.yml)
 
 * ES6 promise supported
 * Multiple keys lock supported
@@ -11,7 +11,6 @@ Lock on asynchronous code
 * Execution time limit supported
 * Pending task limit supported
 * Domain reentrant supported
-* 100% code coverage
 
 ## Disclaimer
 
@@ -121,7 +120,15 @@ lock.acquire(key, function() {
 lock.acquire([key1, key2], fn, cb);
 ```
 
-Repeated keys are acquired once, in the order of their first occurrence. The key array is not modified.
+Keys are acquired one at a time in the order provided. Repeated keys are acquired
+once, in the order of their first occurrence. The key array is not modified.
+Callers locking overlapping sets of keys concurrently must use a consistent key
+order to avoid deadlocks.
+
+`timeout` applies separately to each key. If acquisition fails before `fn` starts
+because of `timeout`, `maxPending`, `maxOccupationTime`, or `maxExecutionTime`,
+the batch releases any locks it has acquired and removes its pending queue entries.
+The worker is not run.
 
 ## Domain reentrant lock
 

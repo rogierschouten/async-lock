@@ -1,3 +1,21 @@
+Unreleased
+==================
+* Fix partial batch acquisition failures by releasing acquired locks and removing pending queue entries before reporting the error, without running the worker.
+* Restore ES5 constructor compatibility by removing the `Number.isInteger` dependency.
+* Keep lock error `name` and `message` properties non-enumerable.
+* Avoid stack overflows when draining large queues of synchronously completing tasks.
+* Preserve falsy promise rejection reasons for single-key and batch acquisitions.
+* Support loading `lib/index.js` directly as a browser script and add browser/CDN entry points.
+* Keep queue handover safe when completion callbacks throw or reacquire the same key.
+* Complete empty key batches correctly in callback mode.
+* Remove expired queue entries promptly to free pending capacity.
+* Honor per-acquisition zero overrides for `timeout`, `maxOccupationTime`, `maxExecutionTime` and `maxPending`.
+* Handle empty-string and numeric-zero keys correctly in `isBusy`.
+* Expose typed lock errors for invalid usage, timeouts and pending limits.
+* Advance the queue when a running task exceeds `maxOccupationTime`, without letting late completion release the next holder.
+* Add GitHub Actions CI for Node.js 20, 22 and 24.
+* Run Mocha through its CLI to fix test compatibility with Node.js 20 and 22.
+
 1.5.0
 ==================
 * Fix for #64 avoid self-deadlock by deduplicating keys. (thank you Nash Aschenbath)
