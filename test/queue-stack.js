@@ -5,6 +5,119 @@ var AsyncLock = require('../');
 
 describe('Synchronous queue handover', function () {
 
+	['before done', 'after done'].forEach(function (timing) {
+		it('synchronously drains B inside an A worker ' + timing + ' before reacquiring B', function () {
+			var lock = new AsyncLock();
+			var releaseA;
+			var releaseB;
+			var order = [];
+			var errors = [];
+			function completed(err) { if (err) errors.push(err); }
+			lock.acquire('A', function (done) { releaseA = done; }, completed);
+			lock.acquire('B', function (done) { releaseB = done; }, completed);
+			lock.acquire('A', function (done) {
+				order.push('A1 starts');
+				if (timing === 'after done') done();
+				releaseB();
+				order.push('release B returns');
+				lock.acquire('B', function (done) {
+					order.push('B reacquired');
+					done();
+				}, completed, { maxPending: 0 });
+				if (timing === 'before done') done();
+				order.push('A1 ends');
+			}, completed);
+			lock.acquire('A', function (done) { order.push('A2'); done(); }, completed);
+			lock.acquire('B', function (done) { done(); }, function (err) {
+				completed(err);
+				order.push('B1 completed');
+			});
+
+			releaseA();
+			assert.deepStrictEqual(order, [
+				'A1 starts', 'B1 completed', 'release B returns', 'B reacquired', 'A1 ends', 'A2'
+			]);
+			assert.deepStrictEqual(errors, []);
+			assert.strictEqual(Object.keys(lock.queues).length, 0);
+			assert.strictEqual(lock.isBusy(), false);
+			assert.deepStrictEqual(lock._queuesToDrain, []);
+			assert.strictEqual(lock._draining, false);
+		});
+
+		it('keeps nested B and outer A successor errors separate ' + timing, function () {
+			var lock = new AsyncLock();
+			var releaseA;
+			var releaseB;
+			var caughtA;
+			var caughtB;
+			var errorA = new Error('A successor failed');
+			var errorB = new Error('B successor failed');
+			var order = [];
+			var errors = [];
+			function completed(err) { if (err) errors.push(err); }
+			lock.acquire('A', function (done) { releaseA = done; }, completed);
+			lock.acquire('B', function (done) { releaseB = done; }, completed);
+			lock.acquire('A', function (done) {
+				order.push('A1 starts');
+				if (timing === 'after done') done();
+				try { releaseB(); } catch (err) { caughtB = err; order.push('B error caught'); }
+				lock.acquire('B', function (done) {
+					order.push('B reacquired');
+					done();
+				}, completed, { maxPending: 0 });
+				if (timing === 'before done') done();
+				order.push('A1 ends');
+			}, completed);
+			lock.acquire('A', function (done) { order.push('A2'); throw errorA; }, function (err) { throw err; });
+			lock.acquire('B', function (done) { order.push('B1'); throw errorB; }, function (err) { throw err; });
+
+			try { releaseA(); } catch (err) { caughtA = err; }
+			assert.strictEqual(caughtB, errorB);
+			assert.strictEqual(caughtA, errorA);
+			assert.deepStrictEqual(order, ['A1 starts', 'B1', 'B error caught', 'B reacquired', 'A1 ends', 'A2']);
+			assert.deepStrictEqual(errors, []);
+			assert.strictEqual(Object.keys(lock.queues).length, 0);
+			assert.strictEqual(lock.isBusy(), false);
+			assert.deepStrictEqual(lock._queuesToDrain, []);
+			assert.strictEqual(lock._draining, false);
+		});
+	});
+
+	it('returns an outer key release inside B to the outer drain loop', function () {
+		var lock = new AsyncLock();
+		var releaseA;
+		var releaseA1;
+		var releaseB;
+		var caughtA;
+		var caughtB;
+		var expected = new Error('A successor failed');
+		var order = [];
+		function completed(err) { assert.ifError(err); }
+		lock.acquire('A', function (done) { releaseA = done; }, completed);
+		lock.acquire('B', function (done) { releaseB = done; }, completed);
+		lock.acquire('A', function (done) {
+			releaseA1 = done;
+			order.push('A1 starts');
+			try { releaseB(); } catch (err) { caughtB = err; }
+			order.push('A1 ends');
+		}, completed);
+		lock.acquire('A', function (done) { order.push('A2'); throw expected; }, function (err) { throw err; });
+		lock.acquire('B', function (done) {
+			order.push('B1 starts');
+			releaseA1();
+			order.push('B1 ends');
+			done();
+		}, completed);
+
+		try { releaseA(); } catch (err) { caughtA = err; }
+		assert.strictEqual(caughtA, expected);
+		assert.strictEqual(caughtB, undefined);
+		assert.deepStrictEqual(order, ['A1 starts', 'B1 starts', 'B1 ends', 'A1 ends', 'A2']);
+		assert.strictEqual(lock.isBusy(), false);
+		assert.deepStrictEqual(lock._queuesToDrain, []);
+		assert.strictEqual(lock._draining, false);
+	});
+
 	['after done', 'completion callback', 'before release'].forEach(function (submission) {
 		it('preserves skipQueue order when submitted ' + submission, function () {
 			var lock = new AsyncLock();
@@ -341,6 +454,42 @@ describe('Synchronous queue handover', function () {
 		assert.deepStrictEqual(overlaps, []);
 		assert.deepStrictEqual(Object.keys(active), []);
 		assert.strictEqual(Object.keys(lock.queues).length, 0);
+		assert.strictEqual(lock.isBusy(), false);
+		assert.deepStrictEqual(lock._queuesToDrain, []);
+		assert.strictEqual(lock._draining, false);
+	});
+
+	it('completes 1000 nested independent key releases with bounded stack depth', function () {
+		var lock = new AsyncLock();
+		var releases = [];
+		var notifications = [];
+		var expected = [];
+		var errors = [];
+		var depth = 0;
+		var peakDepth = 0;
+		function completed(err) { if (err) errors.push(err); }
+		function enqueue(index) {
+			var key = String(index);
+			expected.push(index);
+			lock.acquire(key, function (done) { releases.push(done); }, completed);
+			lock.acquire(key, function (done) {
+				depth++;
+				peakDepth = Math.max(peakDepth, depth);
+				done(null, index);
+				if (index + 1 < releases.length) releases[index + 1]();
+				depth--;
+			}, function (err, value) { completed(err); notifications.push(value); });
+		}
+		for (var i = 0; i < 1000; i++) enqueue(i);
+		releases[0]();
+		assert.deepStrictEqual(notifications, expected);
+		assert.deepStrictEqual(errors, []);
+		assert(peakDepth > 1 && peakDepth <= 16, 'peak nested workers: ' + peakDepth);
+		assert.strictEqual(depth, 0);
+		assert.strictEqual(Object.keys(lock.queues).length, 0);
+		assert.strictEqual(lock.isBusy(), false);
+		assert.deepStrictEqual(lock._queuesToDrain, []);
+		assert.strictEqual(lock._draining, false);
 	});
 
 	['callback', 'promise with callback worker', 'promise with returning worker'].forEach(function (mode) {
