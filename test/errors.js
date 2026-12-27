@@ -11,6 +11,19 @@ function check(error, name, message) {
 	assert.strictEqual(error.name, name);
 	assert.strictEqual(error.message, message);
 	assert.strictEqual(typeof error.stack, 'string');
+	['name', 'message'].forEach(function (property) {
+		var descriptor = Object.getOwnPropertyDescriptor(error, property);
+		assert.strictEqual(descriptor.enumerable, false);
+		assert.strictEqual(descriptor.writable, true);
+		assert.strictEqual(descriptor.configurable, true);
+	});
+	var json = JSON.parse(JSON.stringify(error));
+	assert.strictEqual(Object.prototype.hasOwnProperty.call(json, 'name'), false);
+	assert.strictEqual(Object.prototype.hasOwnProperty.call(json, 'message'), false);
+	if (Object.prototype.hasOwnProperty.call(error, 'key')) {
+		assert.strictEqual(Object.getOwnPropertyDescriptor(error, 'key').enumerable, true);
+		assert.strictEqual(json.key, error.key);
+	}
 }
 
 describe('Recognisable lock errors', function () {
