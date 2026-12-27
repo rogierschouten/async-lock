@@ -125,6 +125,15 @@ once, in the order of their first occurrence. The key array is not modified.
 Callers locking overlapping sets of keys concurrently must use a consistent key
 order to avoid deadlocks.
 
+In Promise mode, a callback-style worker's `done(err, value)` releases the held
+keys synchronously before the returned batch promise adopts `value`. This lets
+`done(null, lock.acquire(firstKey, nextWorker))` complete without holding
+`firstKey` while awaiting the result.
+Returning that acquisition directly from a promise-style worker still waits for
+it before releasing the keys. The batch uses one result promise, without a
+promise per key. Regression tests in `test/batch-promise.js` cover this behavior
+with native promises, Q and Bluebird, including falsy rejection reasons.
+
 `timeout` applies separately to each key. If acquisition fails before `fn` starts
 because of `timeout`, `maxPending`, `maxOccupationTime`, or `maxExecutionTime`,
 the batch releases any locks it has acquired and removes its pending queue entries.

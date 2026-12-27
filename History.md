@@ -1,5 +1,6 @@
 Unreleased
 ==================
+* Restore synchronous Promise-mode batch handover and avoid self-deadlock when a callback result reacquires an outer key; retain falsy rejections without allocating an intermediate promise per key.
 * Fix partial batch acquisition failures by releasing acquired locks and removing pending queue entries before reporting the error, without running the worker.
 * Restore ES5 constructor compatibility by removing the `Number.isInteger` dependency.
 * Keep lock error `name` and `message` properties non-enumerable.
