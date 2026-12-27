@@ -246,4 +246,79 @@ describe('Domain queue handover', function () {
 		assert.strictEqual(lock.isBusy(), false);
 		assert.deepStrictEqual(lock._queuesToDrain, []);
 	});
+
+	it('does not leak a throwing domain successor into an outer domain or third lock', function () {
+		var lock = new AsyncLock({ domainReentrant: true });
+		var domainA = domain.create();
+		var domainB = domain.create();
+		var releaseA;
+		var releaseB;
+		var releaseC;
+		var expected = new Error('domain B worker failed');
+		var caught = null;
+		var afterCatchDomain;
+		var afterCatchActive;
+		var afterReleaseADomain;
+		var order = [];
+
+		lock.acquire('a', function (done) { releaseA = done; }, completed);
+		lock.acquire('b', function (done) { releaseB = done; }, completed);
+		domainB.run(function () {
+			lock.acquire('c', function (done) { releaseC = done; }, completed);
+			lock.acquire('b', function (done) {
+				throw expected;
+			}, function (err) { throw err; });
+		});
+
+		lock.acquire('a', function (done) {
+			try {
+				releaseB();
+			} catch (err) {
+				caught = err;
+			}
+			afterCatchDomain = process.domain || null;
+			afterCatchActive = domain.active || null;
+			done();
+		}, completed);
+
+		domainA.run(function () {
+			releaseA();
+			afterReleaseADomain = process.domain;
+		});
+
+		assert.strictEqual(caught, expected);
+		assert.strictEqual(afterCatchDomain, null);
+		assert.strictEqual(afterCatchActive, null);
+		assert.strictEqual(afterReleaseADomain, domainA);
+		assert.strictEqual(process.domain || null, null);
+		assert.strictEqual(domain.active || null, null);
+
+		lock.acquire('c', function (done) {
+			order.push('c entered');
+			done();
+		}, completed);
+		assert.deepStrictEqual(order, []);
+		assert.strictEqual(lock.isBusy('c'), true);
+		releaseC();
+		order.push('c released');
+		assert.deepStrictEqual(order, ['c entered', 'c released']);
+		assert.strictEqual(lock.isBusy(), false);
+	});
+
+	it('terminates domainless isolation cleanly when process.domain was assigned manually', function () {
+		var lock = new AsyncLock({ domainReentrant: true });
+		var manual = domain.create();
+		var release;
+		var observedDomain;
+		lock.acquire('key', function (done) { release = done; }, completed);
+		lock.acquire('key', function (done) {
+			observedDomain = process.domain || null;
+			done();
+		}, completed);
+		process.domain = manual;
+		release();
+		assert.strictEqual(observedDomain, null);
+		assert.strictEqual(process.domain, manual);
+		assert.strictEqual(lock.isBusy(), false);
+	});
 });
