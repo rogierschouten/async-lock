@@ -33,43 +33,46 @@ describe('Browser script', function () {
 			].forEach(function (entry) {
 				var name = entry[0];
 				var ErrorType = context.AsyncLock[name];
-				var error = new ErrorType('key');
-				assert(error instanceof ContextError);
-				assert(error instanceof context.AsyncLock.AsyncLockError);
-				assert(error instanceof ErrorType);
-				assert.strictEqual(Object.getPrototypeOf(error), ErrorType.prototype);
-				assert.strictEqual(error.name, name);
-				assert.strictEqual(error.message, entry[1]);
-				assert.strictEqual(typeof error.stack, 'string');
-				if (!environment.noSetPrototype) {
-					assert.strictEqual(types.isNativeError(error), true);
-					if (typeof Error.isError === 'function') {
-						assert.strictEqual(Error.isError(error), true);
+				var bareError = ErrorType;
+				[new ErrorType('key'), context.AsyncLock[name]('key'), bareError('key')].forEach(function (error) {
+					assert(error instanceof ContextError);
+					assert(error instanceof context.AsyncLock.AsyncLockError);
+					assert(error instanceof ErrorType);
+					assert.strictEqual(Object.getPrototypeOf(error), ErrorType.prototype);
+					assert.strictEqual(error.name, name);
+					assert.strictEqual(error.message, entry[1]);
+					assert.strictEqual(typeof error.stack, 'string');
+					if (!environment.noSetPrototype) {
+						assert.strictEqual(types.isNativeError(error), true);
+						if (typeof Error.isError === 'function') {
+							assert.strictEqual(Error.isError(error), true);
+						}
+						if (typeof global.structuredClone === 'function') {
+							assert.strictEqual(global.structuredClone(error).message, error.message);
+						}
 					}
-					if (typeof global.structuredClone === 'function') {
-						assert.strictEqual(global.structuredClone(error).message, error.message);
-					}
-				}
-				['name', 'message', 'stack'].forEach(function (property) {
-					var descriptor = Object.getOwnPropertyDescriptor(error, property);
-					assert.strictEqual(descriptor.enumerable, false);
-					assert.strictEqual(descriptor.configurable, true);
-					if (property !== 'stack' || environment.noCapture) {
-						assert.strictEqual(descriptor.writable, true);
+					['name', 'message', 'stack'].forEach(function (property) {
+						var descriptor = Object.getOwnPropertyDescriptor(error, property);
+						assert.strictEqual(descriptor.enumerable, false);
+						assert.strictEqual(descriptor.configurable, true);
+						if (property !== 'stack' || environment.noCapture) {
+							assert.strictEqual(descriptor.writable, true);
+						}
+					});
+					var json = JSON.parse(JSON.stringify(error));
+					if (name === 'AsyncLockError') {
+						assert.deepStrictEqual(json, {});
+					} else {
+						assert.strictEqual(Object.getOwnPropertyDescriptor(error, 'key').enumerable, true);
+						assert.deepStrictEqual(json, { key: 'key' });
 					}
 				});
+				assert.strictEqual(Object.prototype.hasOwnProperty.call(context.AsyncLock, 'key'), false);
 				var constructor = Object.getOwnPropertyDescriptor(ErrorType.prototype, 'constructor');
 				assert.strictEqual(constructor.value, ErrorType);
 				assert.strictEqual(constructor.enumerable, false);
 				assert.strictEqual(constructor.writable, true);
 				assert.strictEqual(constructor.configurable, true);
-				var json = JSON.parse(JSON.stringify(error));
-				if (name === 'AsyncLockError') {
-					assert.deepStrictEqual(json, {});
-				} else {
-					assert.strictEqual(Object.getOwnPropertyDescriptor(error, 'key').enumerable, true);
-					assert.deepStrictEqual(json, { key: 'key' });
-				}
 			});
 		});
 	});

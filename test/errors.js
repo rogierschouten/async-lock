@@ -52,6 +52,17 @@ describe('Recognisable lock errors', function () {
 			assert.strictEqual(Object.getPrototypeOf(error), AsyncLock[name].prototype);
 			assert(error.stack.split('\n')[1].indexOf('createError') !== -1);
 		});
+
+		it('constructs ' + name + ' safely when called without new', function () {
+			var ctor = AsyncLock[name];
+			var fromMethod = AsyncLock[name]('key');
+			var fromBare = ctor('key');
+			[fromMethod, fromBare].forEach(function (error) {
+				check(error, name, error.message);
+				assert.strictEqual(Object.getPrototypeOf(error), ctor.prototype);
+			});
+			assert.strictEqual(Object.prototype.hasOwnProperty.call(AsyncLock, 'key'), false);
+		});
 	});
 
 	[true, false].forEach(function (ownConstructor) {

@@ -263,7 +263,9 @@ Apart from the domain handling above, queued workers start in the asynchronous
 context active when the previous holder completes, which can differ from the caller's context.
 If you rely on `AsyncLocalStorage` for request tracing or log redaction, a
 temporary workaround is to wrap the worker with `AsyncResource.bind(fn)` from
-`async_hooks` in the caller's context, before passing it to `acquire`. Preserve
+`async_hooks` in the caller's context, before passing it to `acquire` (and wrap
+any completion callback `cb` with `AsyncResource.bind(cb)` as well if it reads
+from `AsyncLocalStorage`). Preserve
 the original `fn.length` in any wrapper: exactly one parameter selects a
 callback-style worker; other arities select a value- or promise-returning worker.
 
