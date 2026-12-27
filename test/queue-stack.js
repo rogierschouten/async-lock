@@ -181,4 +181,168 @@ describe('Synchronous queue handover', function () {
 		assert.strictEqual(afterReacquiredRan, true);
 		assert.strictEqual(lock.isBusy(), false);
 	});
+
+	it('completes a 1000-batch cross-key chain without exhausting the stack', function () {
+		var lock = new AsyncLock();
+		var release;
+		var active = {};
+		var overlaps = [];
+		var notifications = [];
+		var expected = [];
+		lock.acquire('0', function (done) { release = done; }, function (err) { assert.ifError(err); });
+		function enqueue(index) {
+			var keys = [String(index), String(index - 1)];
+			expected.push(index);
+			lock.acquire(keys, function (done) {
+				keys.forEach(function (key) {
+					if (active[key]) overlaps.push(key);
+					active[key] = true;
+				});
+				keys.forEach(function (key) { delete active[key]; });
+				done(null, index);
+			}, function (err, value) { notifications.push(err || value); });
+		}
+		for (var i = 1; i <= 1000; i++) enqueue(i);
+		release();
+		assert.deepStrictEqual(notifications, expected);
+		assert.deepStrictEqual(overlaps, []);
+		assert.deepStrictEqual(Object.keys(active), []);
+		assert.strictEqual(Object.keys(lock.queues).length, 0);
+	});
+
+	['callback', 'promise with callback worker', 'promise with returning worker'].forEach(function (mode) {
+		it('completes a 5000-key ' + mode + ' batch without exhausting the stack', function () {
+			var lock = new AsyncLock();
+			var keys = [];
+			for (var i = 0; i < 5000; i++) keys.push(String(i));
+			var runs = 0;
+			var held;
+			var notifications = 0;
+			var error;
+			var result;
+			function work() {
+				runs++;
+				held = Object.keys(lock.queues).length;
+				return 42;
+			}
+			var worker = mode === 'promise with returning worker' ? work : function (done) { done(null, work()); };
+			function verify(value) {
+				assert.ifError(error);
+				assert.strictEqual(value, 42);
+				assert.strictEqual(runs, 1);
+				assert.strictEqual(held, 5000);
+				assert.strictEqual(Object.keys(lock.queues).length, 0);
+			}
+			if (mode === 'callback') {
+				lock.acquire(keys, worker, function (err, value) {
+					notifications++;
+					error = err;
+					result = value;
+				});
+				assert.strictEqual(notifications, 1);
+				verify(result);
+			} else {
+				return lock.acquire(keys, worker).then(verify);
+			}
+		});
+	});
+
+	it('resumes a cross-key chain after an async holder and throwing successors without losing exclusion', function () {
+		var lock = new AsyncLock();
+		var release;
+		var releaseMiddle;
+		var active = {};
+		var overlaps = [];
+		var notifications = [];
+		var expected = [];
+		var successorNotifications = 0;
+		var probes = 0;
+		var firstError = new Error('first successor failed');
+		var secondError = new Error('second successor failed');
+		function enter(keys) {
+			keys.forEach(function (key) {
+				if (active[key]) overlaps.push(key);
+				active[key] = true;
+			});
+		}
+		function leave(keys) { keys.forEach(function (key) { delete active[key]; }); }
+		lock.acquire('0', function (done) { release = done; }, function (err) { assert.ifError(err); });
+		function enqueue(index) {
+			var keys = [String(index), String(index - 1)];
+			expected.push(index);
+			lock.acquire(keys, function (done) {
+				enter(keys);
+				function finish() { leave(keys); done(null, index); }
+				if (index === 500) releaseMiddle = finish;
+				else finish();
+			}, function (err, value) { notifications.push(err || value); });
+		}
+		for (var i = 1; i <= 1000; i++) enqueue(i);
+		['250', '750'].forEach(function (key, index) {
+			lock.acquire(key, function (done) {
+				enter([key]);
+				leave([key]);
+				throw index === 0 ? firstError : secondError;
+			}, function (err) { successorNotifications++; throw err; });
+		});
+		['499', '500'].forEach(function (key) {
+			lock.acquire(key, function (done) {
+				enter([key]);
+				leave([key]);
+				done();
+			}, function (err) { assert.ifError(err); probes++; });
+		});
+		assert.throws(function () { release(); }, function (err) { return err === firstError; });
+		assert.strictEqual(notifications.length, 499);
+		assert.strictEqual(successorNotifications, 1);
+		assert.strictEqual(probes, 0);
+		assert.deepStrictEqual(Object.keys(active).sort(), ['499', '500']);
+		assert.strictEqual(Object.keys(lock.queues).length, 502);
+		return new Promise(function (resolve, reject) {
+			setImmediate(function () {
+				try {
+					assert.throws(function () { releaseMiddle(); }, function (err) { return err === secondError; });
+					assert.deepStrictEqual(notifications, expected);
+					assert.strictEqual(successorNotifications, 2);
+					assert.strictEqual(probes, 2);
+					assert.deepStrictEqual(overlaps, []);
+					assert.deepStrictEqual(Object.keys(active), []);
+					assert.strictEqual(Object.keys(lock.queues).length, 0);
+					resolve();
+				} catch (error) { reject(error); }
+			});
+		});
+	});
+
+	it('does not hand over an unreleased task when its promise subscription throws', function () {
+		var finish;
+		var expected = new Error('subscription failed before release');
+		function ThrowingPromise(executor) { return new Promise(executor); }
+		ThrowingPromise.resolve = function () {
+			return { then: function (resolve) { finish = resolve; throw expected; } };
+		};
+		var lock = new AsyncLock({ Promise: ThrowingPromise });
+		var release;
+		var active = false;
+		var overlaps = 0;
+		var notifications = 0;
+		var successorRan = false;
+		lock.acquire('key', function (done) { release = done; }, function (err) { assert.ifError(err); });
+		lock.acquire('key', function () { active = true; }, function (err) { assert.ifError(err); notifications++; });
+		lock.acquire('key', function (done) {
+			if (active) overlaps++;
+			successorRan = true;
+			done();
+		}, function (err) { assert.ifError(err); notifications++; });
+		assert.throws(function () { release(); }, function (err) { return err === expected; });
+		assert.strictEqual(successorRan, false);
+		assert.strictEqual(notifications, 0);
+		assert.strictEqual(lock.isBusy('key'), true);
+		active = false;
+		finish();
+		assert.strictEqual(successorRan, true);
+		assert.strictEqual(notifications, 2);
+		assert.strictEqual(overlaps, 0);
+		assert.strictEqual(Object.keys(lock.queues).length, 0);
+	});
 });

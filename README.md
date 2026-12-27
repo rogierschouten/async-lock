@@ -125,6 +125,15 @@ once, in the order of their first occurrence. The key array is not modified.
 Callers locking overlapping sets of keys concurrently must use a consistent key
 order to avoid deadlocks.
 
+Batch acquisition and queue handover use iterative loops. This avoids the stack
+overflows that nested acquisitions and synchronous cross-key releases could
+cause. A queued task advances its key only after releasing it, including when
+its completion callback throws. A throw before release leaves that key's waiters
+blocked. Regression tests in `test/queue-stack.js` cover 1,000 linked batches,
+5,000-key callback and promise batches, and 10,000 synchronous waiters, including
+asynchronous pauses and throwing successors. These changes do not remove the
+need for a consistent key order or the configured queue and time limits.
+
 In Promise mode, a callback-style worker's `done(err, value)` releases the held
 keys synchronously before the returned batch promise adopts `value`. This lets
 `done(null, lock.acquire(firstKey, nextWorker))` complete without holding
