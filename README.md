@@ -59,17 +59,15 @@ In a browser, load `lib/index.js` as a classic script. It exposes `AsyncLock`
 without a module loader or a bundler:
 
 ```html
-<script src="https://cdn.jsdelivr.net/npm/async-lock/lib/index.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/async-lock@1.6.0/lib/index.js"></script>
 <script>
   var lock = new AsyncLock();
   lock.acquire('key', function () { return 'done'; });
 </script>
 ```
 
-For production, pin the CDN URL to an exact published version that includes
-browser-script support, using `async-lock@<version>/lib/index.js` in place of
-`async-lock/lib/index.js`. This support is currently unreleased; use a local copy
-of `lib/index.js` until a release includes it.
+For production, keep the CDN URL pinned to an exact published version (such as
+`async-lock@1.6.0/lib/index.js`).
 
 The script includes the typed error constructors as properties of `AsyncLock`.
 Use a browser with native `Promise` support or pass `opts.Promise`. Node's
